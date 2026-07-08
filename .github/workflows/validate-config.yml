@@ -1,0 +1,29 @@
+name: Validate Repo Config
+
+on:
+  workflow_dispatch:
+
+jobs:
+  validate-repo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check repository variables
+        run: |
+          echo "SCI_IFLOW_ID=${{ vars.SCI_IFLOW_ID }}"
+          echo "SCI_SANDBOX_PACKAGE_ID=${{ vars.SCI_SANDBOX_PACKAGE_ID }}"
+
+  validate-develop-env:
+    runs-on: ubuntu-latest
+    environment: develop
+    steps:
+      - name: Check develop environment variable
+        run: |
+          echo "SCI_PACKAGE_ID=${{ vars.SCI_PACKAGE_ID }}"
+
+      - name: Check develop environment secret exists
+        run: |
+          if [ -z "${{ secrets.PIPER_APISERVICEKEY }}" ]; then
+            echo "PIPER_APISERVICEKEY is missing"
+            exit 1
+          fi
+          echo "PIPER_APISERVICEKEY is maintained"

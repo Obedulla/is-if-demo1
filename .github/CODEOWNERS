@@ -1,0 +1,7 @@
+# Default code owners for this template repository
+# Replace the team/user below after creating a new repository from this template.
+
+* @BTPIS-CI-CD/admins
+
+.github/workflows/* @BTPIS-CI-CD/admins
+scripts/* @BTPIS-CI-CD/admins

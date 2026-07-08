@@ -1,0 +1,40 @@
+name: Validate Template
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts
+        shell: bash
+        run: |
+          find scripts -name "*.sh" -print -exec bash -n {} \;
+
+      - name: Validate workflow files are present
+        shell: bash
+        run: |
+          test -f .github/workflows/feature-download.yml
+          test -f .github/workflows/feature-upload.yml
+          test -f .github/workflows/develop-upload-on-merge.yml
+
+      - name: Validate no sensitive generated files are committed
+        shell: bash
+        run: |
+          if git ls-files | grep -E '(^|/)(serviceKey\.json|.*\.zip)$'; then
+            echo "ERROR: Generated or sensitive files are committed."
+            exit 1
+          fi
+          echo "No generated sensitive files found."

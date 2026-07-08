@@ -1,0 +1,27 @@
+# SAP CPI / Integration Suite generated artifacts
+*.zip
+download/
+serviceKey.json
+piper
+
+# Temporary files
+*.tmp
+*.bak
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.iml
+
+# Node / Java build outputs if helper tools are added later
+node_modules/
+target/
+build/
+dist/
+
+# Keep workflow and scripts committed
+!.github/
+!scripts/

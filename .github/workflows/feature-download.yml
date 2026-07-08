@@ -1,0 +1,213 @@
+name: SCI iFlow Download Feature
+
+on:
+  workflow_dispatch:
+    inputs:
+      iflow_id:
+        description: "Optional CPI iFlow ID to download. If empty, SCI_IFLOW_ID is used."
+        required: false
+        type: string
+      iflow_version:
+        description: "Optional iFlow version"
+        required: false
+        default: "active"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  download:
+    if: startsWith(github.ref_name, 'feature/')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve source CPI iFlow ID
+        id: src_iflow
+        shell: bash
+        run: |
+          SRC_IFLOW_ID="${{ github.event.inputs.iflow_id }}"
+          if [ -z "$SRC_IFLOW_ID" ]; then
+            SRC_IFLOW_ID="${{ vars.SCI_IFLOW_ID }}"
+          fi
+
+          if [ -z "$SRC_IFLOW_ID" ]; then
+            echo "ERROR: iFlow ID is empty. Maintain SCI_IFLOW_ID or pass input."
+            exit 1
+          fi
+
+          echo "src_iflow_id=$SRC_IFLOW_ID" >> "$GITHUB_OUTPUT"
+          echo "Resolved source CPI iFlow ID=$SRC_IFLOW_ID"
+
+      - name: Resolve repo folder iFlow ID
+        id: repo_iflow
+        shell: bash
+        run: |
+          REPO_IFLOW_ID="${{ vars.SCI_IFLOW_ID }}"
+
+          if [ -z "$REPO_IFLOW_ID" ]; then
+            echo "ERROR: SCI_IFLOW_ID repository variable is missing."
+            exit 1
+          fi
+
+          echo "repo_iflow_id=$REPO_IFLOW_ID" >> "$GITHUB_OUTPUT"
+          echo "Resolved repo folder iFlow ID=$REPO_IFLOW_ID"
+
+      - name: Resolve iFlow Version
+        id: ver
+        shell: bash
+        run: |
+          IFLOW_VERSION="${{ github.event.inputs.iflow_version }}"
+          if [ -z "$IFLOW_VERSION" ]; then
+            IFLOW_VERSION="active"
+          fi
+
+          echo "iflow_version=$IFLOW_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Validate required secret
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.PIPER_APISERVICEKEY }}" ]; then
+            echo "ERROR: PIPER_APISERVICEKEY secret is missing."
+            exit 1
+          fi
+
+      - name: Install Piper
+        shell: bash
+        run: |
+          curl -L --fail https://github.com/SAP/jenkins-library/releases/latest/download/piper -o piper
+          chmod +x piper
+          sudo mv piper /usr/local/bin/piper
+          piper version
+
+      - name: Write service key
+        shell: bash
+        env:
+          PIPER_SERVICE_KEY: ${{ secrets.PIPER_APISERVICEKEY }}
+        run: |
+          printf '%s' "$PIPER_SERVICE_KEY" > serviceKey.json
+          python3 - <<'PY'
+          import json
+          with open("serviceKey.json", "r", encoding="utf-8") as f:
+              json.load(f)
+          print("serviceKey.json is valid JSON")
+          PY
+
+      - name: Clean temp and old iFlow folders
+        shell: bash
+        run: |
+          rm -rf download
+          mkdir -p download
+          rm -f *.zip
+          rm -f serviceKey.json
+
+          for d in */ ; do
+            d="${d%/}"
+            if [ "$d" != ".git" ] && [ "$d" != ".github" ] && [ "$d" != "scripts" ]; then
+              rm -rf "$d"
+            fi
+          done
+
+      - name: Write service key again
+        shell: bash
+        env:
+          PIPER_SERVICE_KEY: ${{ secrets.PIPER_APISERVICEKEY }}
+        run: |
+          printf '%s' "$PIPER_SERVICE_KEY" > serviceKey.json
+
+      - name: Download iFlow from CPI
+        shell: bash
+        run: |
+          piper integrationArtifactDownload \
+            --apiServiceKey "$(cat serviceKey.json)" \
+            --integrationFlowId "${{ steps.src_iflow.outputs.src_iflow_id }}" \
+            --integrationFlowVersion "${{ steps.ver.outputs.iflow_version }}" \
+            --downloadPath "download"
+
+      - name: Extract into repo iFlow folder
+        shell: bash
+        run: |
+          REPO_IFLOW_ID="${{ steps.repo_iflow.outputs.repo_iflow_id }}"
+          rm -rf "$REPO_IFLOW_ID"
+          mkdir -p "$REPO_IFLOW_ID"
+
+          ZIP_FILE=$(find download -maxdepth 1 -name "*.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Downloaded zip not found in download/"
+            ls -R download || true
+            exit 1
+          fi
+
+          unzip -o "$ZIP_FILE" -d "$REPO_IFLOW_ID"
+          echo "Extracted download into $REPO_IFLOW_ID"
+
+      - name: Align MANIFEST.MF with repo iFlow ID
+        shell: bash
+        run: |
+          IFLOW_ID="${{ steps.repo_iflow.outputs.repo_iflow_id }}"
+          MANIFEST_FILE="$IFLOW_ID/META-INF/MANIFEST.MF"
+
+          if [ ! -f "$MANIFEST_FILE" ]; then
+            echo "ERROR: $MANIFEST_FILE not found"
+            find "$IFLOW_ID" -maxdepth 4 -type f | sort
+            exit 1
+          fi
+
+          sed -i.bak "s/^Bundle-Name:.*/Bundle-Name: ${IFLOW_ID}/" "$MANIFEST_FILE"
+          sed -i.bak "s/^Bundle-SymbolicName:.*/Bundle-SymbolicName: ${IFLOW_ID}; singleton:=true/" "$MANIFEST_FILE"
+          sed -i.bak "s/^Origin-Bundle-Name:.*/Origin-Bundle-Name: ${IFLOW_ID}/" "$MANIFEST_FILE"
+          sed -i.bak "s/^Origin-Bundle-SymbolicName:.*/Origin-Bundle-SymbolicName: ${IFLOW_ID}/" "$MANIFEST_FILE"
+          rm -f "$MANIFEST_FILE.bak"
+
+          echo "Updated MANIFEST.MF:"
+          cat "$MANIFEST_FILE"
+
+      - name: Rename .iflw file if needed
+        shell: bash
+        run: |
+          IFLOW_ID="${{ steps.repo_iflow.outputs.repo_iflow_id }}"
+          FLOW_DIR="$IFLOW_ID/src/main/resources/scenarioflows/integrationflow"
+
+          if [ ! -d "$FLOW_DIR" ]; then
+            echo "ERROR: $FLOW_DIR not found"
+            find "$IFLOW_ID" -maxdepth 6 -type d | sort
+            exit 1
+          fi
+
+          EXISTING_IFLW=$(find "$FLOW_DIR" -maxdepth 1 -name "*.iflw" | head -n 1)
+
+          if [ -z "$EXISTING_IFLW" ]; then
+            echo "ERROR: No .iflw file found in $FLOW_DIR"
+            exit 1
+          fi
+
+          TARGET_IFLW="$FLOW_DIR/${IFLOW_ID}.iflw"
+
+          if [ "$EXISTING_IFLW" != "$TARGET_IFLW" ]; then
+            mv "$EXISTING_IFLW" "$TARGET_IFLW"
+            echo "Renamed $(basename "$EXISTING_IFLW") to $(basename "$TARGET_IFLW")"
+          else
+            echo ".iflw file already aligned"
+          fi
+
+      - name: Remove temp files
+        shell: bash
+        run: |
+          rm -rf download
+          rm -f serviceKey.json
+          rm -f *.zip
+
+      - name: Commit downloaded iFlow
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "Download and normalize iFlow into repo folder ${{ steps.repo_iflow.outputs.repo_iflow_id }}" || echo "No changes to commit"
+          git push

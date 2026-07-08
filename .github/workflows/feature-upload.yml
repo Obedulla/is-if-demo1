@@ -1,0 +1,159 @@
+name: SCI iFlow Upload Feature
+
+on:
+  workflow_dispatch:
+    inputs:
+      iflow_id:
+        description: "Optional iFlow ID override"
+        required: false
+        type: string
+      package_id:
+        description: "Optional Package ID override"
+        required: false
+        type: string
+      deploy_after_upload:
+        description: "Deploy after upload"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    if: startsWith(github.ref_name, 'feature/')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve iFlow ID
+        id: iflow
+        shell: bash
+        run: |
+          IFLOW_ID="${{ github.event.inputs.iflow_id }}"
+          if [ -z "$IFLOW_ID" ]; then
+            IFLOW_ID="${{ vars.SCI_IFLOW_ID }}"
+          fi
+
+          if [ -z "$IFLOW_ID" ]; then
+            echo "ERROR: iFlow ID is empty. Maintain SCI_IFLOW_ID or pass input."
+            exit 1
+          fi
+
+          echo "iflow_id=$IFLOW_ID" >> "$GITHUB_OUTPUT"
+          echo "Resolved IFLOW_ID=$IFLOW_ID"
+
+      - name: Resolve Package ID
+        id: pkg
+        shell: bash
+        run: |
+          PACKAGE_ID="${{ github.event.inputs.package_id }}"
+          if [ -z "$PACKAGE_ID" ]; then
+            PACKAGE_ID="${{ vars.SCI_SANDBOX_PACKAGE_ID }}"
+          fi
+
+          if [ -z "$PACKAGE_ID" ]; then
+            SHORT_BRANCH="${GITHUB_REF_NAME#feature/}"
+            SHORT_BRANCH="${SHORT_BRANCH//\//-}"
+            PACKAGE_ID="${{ vars.SCI_IFLOW_ID }}_${SHORT_BRANCH}"
+          fi
+
+          if [ -z "$PACKAGE_ID" ]; then
+            echo "ERROR: Package ID is empty."
+            exit 1
+          fi
+
+          echo "package_id=$PACKAGE_ID" >> "$GITHUB_OUTPUT"
+          echo "Resolved PACKAGE_ID=$PACKAGE_ID"
+
+      - name: Validate required secret
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.PIPER_APISERVICEKEY }}" ]; then
+            echo "ERROR: PIPER_APISERVICEKEY secret is missing."
+            exit 1
+          fi
+
+      - name: Validate iFlow folder exists
+        shell: bash
+        run: |
+          IFLOW_ID="${{ steps.iflow.outputs.iflow_id }}"
+          if [ ! -d "$IFLOW_ID" ]; then
+            echo "ERROR: Folder $IFLOW_ID not found in repo root."
+            ls -la
+            exit 1
+          fi
+
+      - name: Apply feature properties
+        shell: bash
+        run: |
+          IFLOW_ID="${{ steps.iflow.outputs.iflow_id }}"
+          if [ -f "feature.prop" ] && [ -f "$IFLOW_ID/src/main/resources/parameters.prop" ]; then
+            cp feature.prop "$IFLOW_ID/src/main/resources/parameters.prop"
+            echo "Applied feature.prop"
+          else
+            echo "feature.prop or parameters.prop not found, skipping property copy"
+          fi
+
+      - name: Package iFlow
+        shell: bash
+        run: |
+          IFLOW_ID="${{ steps.iflow.outputs.iflow_id }}"
+
+          if [ ! -f "$IFLOW_ID/META-INF/MANIFEST.MF" ]; then
+            echo "ERROR: $IFLOW_ID/META-INF/MANIFEST.MF not found"
+            find "$IFLOW_ID" -maxdepth 4 -type f | sort
+            exit 1
+          fi
+
+          rm -f "${IFLOW_ID}.zip"
+
+          (
+            cd "$IFLOW_ID"
+            zip -r "../${IFLOW_ID}.zip" . >/dev/null
+          )
+
+          echo "ZIP content preview:"
+          unzip -l "${IFLOW_ID}.zip" | head -50
+
+      - name: Install Piper
+        shell: bash
+        run: |
+          curl -L --fail https://github.com/SAP/jenkins-library/releases/latest/download/piper -o piper
+          chmod +x piper
+          sudo mv piper /usr/local/bin/piper
+          piper version
+
+      - name: Write service key
+        shell: bash
+        env:
+          PIPER_SERVICE_KEY: ${{ secrets.PIPER_APISERVICEKEY }}
+        run: |
+          printf '%s' "$PIPER_SERVICE_KEY" > serviceKey.json
+          python3 - <<'PY'
+          import json
+          with open("serviceKey.json", "r", encoding="utf-8") as f:
+              json.load(f)
+          print("serviceKey.json is valid JSON")
+          PY
+
+      - name: Upload iFlow to CPI
+        shell: bash
+        run: |
+          piper integrationArtifactUpload \
+            --apiServiceKey "$(cat serviceKey.json)" \
+            --filePath "${{ steps.iflow.outputs.iflow_id }}.zip" \
+            --integrationFlowId "${{ steps.iflow.outputs.iflow_id }}" \
+            --integrationFlowName "${{ steps.iflow.outputs.iflow_id }}" \
+            --packageId "${{ steps.pkg.outputs.package_id }}"
+
+      - name: Deploy iFlow
+        if: ${{ github.event.inputs.deploy_after_upload == true }}
+        shell: bash
+        run: |
+          piper integrationArtifactDeploy \
+            --apiServiceKey "$(cat serviceKey.json)" \
+            --integrationFlowId "${{ steps.iflow.outputs.iflow_id }}"

@@ -1,0 +1,113 @@
+name: Create Deployment Plan
+
+on:
+  pull_request:
+    branches:
+      - develop
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  create-plan:
+    if: startsWith(github.head_ref, 'feature/')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build deployment plan
+        id: plan
+        shell: bash
+        run: |
+          BASE_BRANCH="${{ github.base_ref }}"
+          HEAD_BRANCH="${{ github.head_ref }}"
+
+          git fetch origin "$BASE_BRANCH" --depth=1
+
+          CHANGED_FILES=$(git diff --name-status "origin/${BASE_BRANCH}...HEAD")
+          ADDED_FILES=$(echo "$CHANGED_FILES" | awk '$1 == "A" {print "- " $2}' || true)
+          MODIFIED_FILES=$(echo "$CHANGED_FILES" | awk '$1 == "M" {print "- " $2}' || true)
+          DELETED_FILES=$(echo "$CHANGED_FILES" | awk '$1 == "D" {print "- " $2}' || true)
+          RENAMED_FILES=$(echo "$CHANGED_FILES" | awk '$1 ~ /^R/ {print "- " $2 " -> " $3}' || true)
+
+          IFLOW_ID="${{ vars.SCI_IFLOW_ID }}"
+          DEVELOP_PACKAGE_ID="${{ vars.SCI_PACKAGE_ID }}"
+          SANDBOX_PACKAGE_ID="${{ vars.SCI_SANDBOX_PACKAGE_ID }}"
+
+          {
+            echo "## Deployment Plan"
+            echo
+            echo "This plan is automatically generated for a feature-to-develop pull request. Review and update the PR description if any business or release detail is missing."
+            echo
+            echo "### Source and target"
+            echo
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| Source branch | \`$HEAD_BRANCH\` |"
+            echo "| Target branch | \`$BASE_BRANCH\` |"
+            echo "| iFlow ID | \`${IFLOW_ID:-Not configured}\` |"
+            echo "| Sandbox package | \`${SANDBOX_PACKAGE_ID:-Not configured}\` |"
+            echo "| Develop package | \`${DEVELOP_PACKAGE_ID:-Not configured}\` |"
+            echo
+            echo "### Change summary"
+            echo
+            echo "#### Added files"
+            if [ -n "$ADDED_FILES" ]; then echo "$ADDED_FILES"; else echo "- None"; fi
+            echo
+            echo "#### Updated files"
+            if [ -n "$MODIFIED_FILES" ]; then echo "$MODIFIED_FILES"; else echo "- None"; fi
+            echo
+            echo "#### Removed files"
+            if [ -n "$DELETED_FILES" ]; then echo "$DELETED_FILES"; else echo "- None"; fi
+            echo
+            echo "#### Renamed files"
+            if [ -n "$RENAMED_FILES" ]; then echo "$RENAMED_FILES"; else echo "- None"; fi
+            echo
+            echo "### Environment movement plan"
+            echo
+            echo "| Stage | Trigger | Target | Expected action | Approval |"
+            echo "|---|---|---|---|---|"
+            echo "| Sandbox | Manual workflow on feature branch | Sandbox CPI package | Upload and optionally deploy feature version | Developer/Lead |"
+            echo "| Develop | Merge PR to \`develop\` | Develop CPI package | Upload and deploy merged version | PR approver |"
+            echo "| Test/UAT | Release branch or manual promotion | Test/UAT CPI package | Upload/deploy tested build | Environment approver |"
+            echo "| Production | Approved release/tag | Production CPI package | Controlled deployment | Production approver/CAB |"
+            echo
+            echo "### Reviewer checklist"
+            echo
+            echo "- [ ] Added/updated/removed files are expected."
+            echo "- [ ] Externalized parameters are documented."
+            echo "- [ ] No service keys, zip files, or generated secrets are committed."
+            echo "- [ ] Sandbox test evidence is attached to the PR."
+            echo "- [ ] Rollback approach is clear."
+            echo "- [ ] Downstream environment impacts are understood."
+          } > deployment-plan.md
+
+      - name: Publish deployment plan comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- deployment-plan -->';
+            const plan = marker + '\n' + fs.readFileSync('deployment-plan.md', 'utf8');
+            const {owner, repo} = context.repo;
+            const issue_number = context.issue.number;
+
+            const comments = await github.rest.issues.listComments({owner, repo, issue_number, per_page: 100});
+            const existing = comments.data.find(comment => comment.body && comment.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({owner, repo, comment_id: existing.id, body: plan});
+            } else {
+              await github.rest.issues.createComment({owner, repo, issue_number, body: plan});
+            }

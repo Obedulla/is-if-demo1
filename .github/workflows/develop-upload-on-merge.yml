@@ -1,0 +1,124 @@
+name: SCI iFlow Upload Develop
+
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+    inputs:
+      deploy_after_upload:
+        description: "Deploy after upload"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sci-develop-upload-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  upload-develop:
+    runs-on: ubuntu-latest
+    environment: develop
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve iFlow ID
+        shell: bash
+        run: |
+          IFLOW_ID="${{ vars.SCI_IFLOW_ID }}"
+
+          if [ -z "$IFLOW_ID" ]; then
+            echo "ERROR: SCI_IFLOW_ID repository variable is missing."
+            exit 1
+          fi
+
+          echo "IFLOW_ID=$IFLOW_ID" >> "$GITHUB_ENV"
+          echo "Resolved IFLOW_ID=$IFLOW_ID"
+
+      - name: Resolve develop package
+        shell: bash
+        run: |
+          PACKAGE_ID="${{ vars.SCI_PACKAGE_ID }}"
+
+          if [ -z "$PACKAGE_ID" ]; then
+            echo "ERROR: SCI_PACKAGE_ID develop environment variable is missing."
+            exit 1
+          fi
+
+          echo "PACKAGE_ID=$PACKAGE_ID" >> "$GITHUB_ENV"
+          echo "Resolved PACKAGE_ID=$PACKAGE_ID"
+
+      - name: Validate required secret
+        shell: bash
+        run: |
+          if [ -z '${{ secrets.PIPER_APISERVICEKEY }}' ]; then
+            echo "ERROR: PIPER_APISERVICEKEY secret is missing."
+            exit 1
+          fi
+
+      - name: Validate iFlow folder exists
+        shell: bash
+        run: |
+          if [ ! -d "$IFLOW_ID" ]; then
+            echo "ERROR: Folder $IFLOW_ID not found in repo root."
+            ls -la
+            exit 1
+          fi
+
+      - name: Package iFlow
+        shell: bash
+        run: |
+          chmod +x scripts/package_iflow.sh
+          ./scripts/package_iflow.sh "$IFLOW_ID"
+
+      - name: Install Piper
+        shell: bash
+        run: |
+          curl -L --fail https://github.com/SAP/jenkins-library/releases/latest/download/piper -o piper
+          chmod +x piper
+          sudo mv piper /usr/local/bin/piper
+          piper version
+
+      - name: Write service key
+        shell: bash
+        env:
+          PIPER_SERVICE_KEY: ${{ secrets.PIPER_APISERVICEKEY }}
+        run: |
+          printf '%s' "$PIPER_SERVICE_KEY" > serviceKey.json
+          python3 - <<'PY'
+          import json
+          with open("serviceKey.json", "r", encoding="utf-8") as f:
+              json.load(f)
+          print("serviceKey.json is valid JSON")
+          PY
+
+      - name: Upload iFlow to develop package
+        shell: bash
+        run: |
+          piper integrationArtifactUpload \
+            --apiServiceKey "$(cat serviceKey.json)" \
+            --filePath "${IFLOW_ID}.zip" \
+            --integrationFlowId "$IFLOW_ID" \
+            --integrationFlowName "$IFLOW_ID" \
+            --packageId "$PACKAGE_ID"
+
+      - name: Deploy iFlow
+        if: ${{ github.event_name == 'push' || github.event.inputs.deploy_after_upload == true }}
+        shell: bash
+        run: |
+          piper integrationArtifactDeploy \
+            --apiServiceKey "$(cat serviceKey.json)" \
+            --integrationFlowId "$IFLOW_ID"
+
+      - name: Cleanup sensitive files
+        if: always()
+        shell: bash
+        run: |
+          rm -f serviceKey.json
+          rm -f "${IFLOW_ID}.zip"
